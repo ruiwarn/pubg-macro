@@ -2,17 +2,18 @@
 -- 单独调枪只改 GunData 中该枪的 ballistic；切换声音由 scopeFeedback 控制。
 UserConfig = {
     -- 【1】当前枪号：必须与你游戏里实际拿的枪一致，不会自动识别
-    currentGun = 2,
+    -- 注意填 GunData 里的枪号（如 15=M16A4、2=M416、7=Beryl），不是左边的鼠标按键号
+    currentGun = 15,
     -- 枪号和枪名以 GunData 为准；currentGun 和快捷键目标需指向存在的枪号。
 
-    -- 快捷切枪：先松开左键，按住 Alt 再按 DPI＋/DPI－/G9/G5；右边填要切换的枪号。
+    -- 快捷切枪：先松开左键，按住 Alt 再按 DPI＋/DPI－/G9/G5；格式为 [鼠标按键号] = 枪号。
     -- 按钮编号暂按 DPI＋=8、DPI－=7、G9=9、G5=5；若本机不同，修改左边的编号。
     -- 在 G HUB 中取消这些按钮的原分配，避免切枪时同时触发原操作。
     gunSwitch = {
-        [8] = 7, -- DPI＋对应的枪号
-        [7] = 20, -- DPI－对应的枪号
-        [9] = 6, -- G9 对应的枪号：AUG
-        [5] = 2, -- G5 对应的枪号：M416（M4）
+        [8] = 7,  -- 按键8(DPI＋) -> 7号枪：Beryl M762
+        [7] = 15, -- 按键7(DPI－) -> 15号枪：M16A4
+        [9] = 6,  -- 按键9(G9)   -> 6号枪：AUG
+        [5] = 2,  -- 按键5(G5)   -> 2号枪：M416（M4）
     },
     -- 当前枪名和序号显示在 G HUB 脚本编辑器下方的输出栏。
 
@@ -60,6 +61,7 @@ UserConfig = {
 -- 整把枪可直接新增或删除；[枪号] 须唯一，可以不连续，删除后无需重排编号。
 -- timeOrigin=1 将 {1,0} 作为开火时的零锚点；省略或填 0 保留旧估算曲线的起始时序。
 -- 复制条目时保留 timeOrigin；时序跟随枪的数据，与枪号无关。
+-- singleFire=true 启用单发枪按住左键自动连点，省略或 false 保持全自动纯压枪。
 GunData = {
     [1]  = { name = "AKM",       interval = 99,  timeOrigin = 1, ballistic = { {1,0},{2,42},{5,25},{10,32},{15,40},{20,40},{25,40},{30,40},{35,40},{40,40} } },
     [2]  = { name = "M416",      interval = 85,  timeOrigin = 1, ballistic = { {1,0},{2,35},{4,30},{6,30},{10,30},{15,35},{20,35},{25,35},{30,35},{35,35},{40,35} } },
@@ -78,7 +80,7 @@ GunData = {
     -- 以下力度曲线仍是旧版估算，不能当成上游实测；间隔另有部分官方依据。
     [13] = { name = "FAMAS",     interval = 60000/900, ballistic = { {1,0},{5,20},{10,26},{15,26},{20,26},{25,26},{30,26},{35,26},{40,26} } },
     [14] = { name = "K2",        interval = 60000/700,burstShots = 3, ballistic = { {1,0},{5,22},{10,28},{15,28},{20,28},{25,28},{30,28},{35,28},{40,28} } },
-    [15] = { name = "M16A4",       interval = 60000/720, ballistic = { {1,0},{5,20},{10,26},{15,26},{20,26},{25,26},{30,26},{35,26},{40,26} } },
+    [15] = { name = "M16A4",       interval = 79,  timeOrigin = 1, singleFire = true, ballistic = { {1,0},{5,25},{10,30},{15,40},{20,35},{25,30},{30,35},{35,35},{40,35} } },
     [16] = { name = "Groza",     interval = 86,  ballistic = { {1,0},{2,40},{5,26},{10,42},{15,42},{20,42},{25,42},{30,42},{35,42},{40,42} } },
     [17] = { name = "ACE32",     interval = 60000/680, ballistic = { {1,0},{2,38},{5,24},{10,40},{15,40},{20,40},{25,40},{30,40},{35,40},{40,40} } },
     [18] = { name = "MP5K",      interval = 60,  ballistic = { {1,0},{6,14},{11,28},{16,28},{21,28},{26,28},{31,28},{36,28},{40,28} } },
@@ -88,19 +90,30 @@ GunData = {
 }
 
 -- 时间与输出限制集中定义，避免分散的魔数。
-local TICK_MS = 16
-local MAX_STALL_MS = 250  -- 长暂停后停止本轮，避免把积压位移一次性打出去
-local MAX_STEP = 127     -- 单次位移保守分块；每块都重新检查左右键
-local MAX_TICK_MOVE = 2048 -- 异常配置造成巨量位移时取消，避免分块循环长时间占用
-local FALLBACK_LIMIT_MS = 10000
-local ScopeBase = UserConfig.scope
-local profileActive = true
-local scope4xEnabled = false
+local TICK_MS = 16             -- 全自动压枪采样周期（ms）
+local SINGLE_POLL_MS = 8       -- 单发连点轮询粒度（ms）
+local CLICK_RELEASE_MS = 15    -- 反向脉冲抬起时长（ms，对齐系统时钟粒度供游戏识别复位）
+local CLICK_SETTLE_MS = 22     -- 虚拟按下后左键状态稳定窗（ms，跳过驱动同步期）
+local CLICK_CLEANUP_MS = 10    -- 收尾释放左键后的排空等待时长（ms）
+local ECHO_GUARD_MS = 45       -- 连点结束后屏蔽合成左键回声的冷却窗（ms）
+local MIN_SINGLE_INTERVAL_MS = CLICK_RELEASE_MS + CLICK_SETTLE_MS + SINGLE_POLL_MS -- 单发最小合法间隔（45ms）
+local MAX_STALL_MS = 250       -- 长暂停后停止本轮，避免把积压位移一次性打出去（ms）
+local MAX_STEP = 127           -- 单次位移保守分块上限（px）；每块都重新检查按键
+local MAX_TICK_MOVE = 2048     -- 单拍待输出位移异常熔断上限（px）
+local FALLBACK_LIMIT_MS = 10000 -- 兜底恒定力模式单轮最长持续时间（ms）
+local ScopeBase = UserConfig.scope -- 基础镜原始倍率备份
+local profileActive = true         -- 当前 G HUB 配置是否处于激活态
+local scope4xEnabled = false       -- 当前是否开启 4x 倍率
+local virtualLeftDown = false      -- 脚本是否持有未释放的虚拟左键按下态
+local primaryEventsMuted = false   -- 连点期间是否已临时屏蔽主按键事件上报
+local lastVirtualPressAt = 0       -- 最近一次虚拟左键按下的时间戳（ms）
+local lastAutoClickEnd = nil       -- 最近一次连点收尾时间戳（ms，nil 表示尚无记录）
 
 local function LogCurrentGun()
     local gun = GunData[UserConfig.currentGun]
     if gun then
-        OutputLogMessage("当前枪械：[%s] %s\n", tostring(UserConfig.currentGun), gun.name)
+        local mode = gun.singleFire and "（单发连点）" or ""
+        OutputLogMessage("当前枪械：[%s] %s%s\n", tostring(UserConfig.currentGun), gun.name, mode)
     else
         OutputLogMessage("当前枪号 %s 不存在，请检查 currentGun\n", tostring(UserConfig.currentGun))
     end
@@ -140,12 +153,51 @@ local function SetScopeMode(enabled)
     ApplyScope()
 end
 
+local function FinishAutoClick(holdFinalPulse)
+    if virtualLeftDown then
+        -- 打满整匣正常收尾时补足末发按压时长，避免最后一发过短被游戏吞掉。
+        if holdFinalPulse and profileActive and IsMouseButtonPressed(3) then
+            local heldMs = GetRunningTime() - lastVirtualPressAt
+            if heldMs >= 0 and heldMs < CLICK_RELEASE_MS then
+                Sleep(CLICK_RELEASE_MS - heldMs)
+            end
+        end
+        ReleaseMouseButton(1)
+        virtualLeftDown = false
+        Sleep(CLICK_CLEANUP_MS)
+    elseif primaryEventsMuted then
+        ReleaseMouseButton(1)
+    end
+    if primaryEventsMuted then
+        primaryEventsMuted = false
+        EnablePrimaryMouseButtonEvents(profileActive)
+        lastAutoClickEnd = GetRunningTime()
+    end
+end
+
+local function CanKeepFiring(now, singleFire, buttonReadyAt)
+    if not profileActive or not IsMouseButtonPressed(3) then
+        return false
+    end
+    -- 虚拟按下后的驱动同步窗内，系统左键状态可能短暂滞后，仅由右键与配置状态把关。
+    if singleFire and now < buttonReadyAt then
+        return true
+    end
+    return IsMouseButtonPressed(1)
+end
+
 -- 每轮只计算一次前缀和；timeOrigin=1 跳过上游的零起点，不跳过位移。
 -- 前缀和直接给出累计目标，因此跨过一个或多个逐发边界都不会漏算/多算。
 local function BuildBallistic(gun)
     if type(gun) ~= "table" or not IsFiniteNonnegative(gun.interval)
         or gun.interval == 0 or type(gun.ballistic) ~= "table"
         or #gun.ballistic == 0 then
+        return nil
+    end
+    if gun.singleFire ~= nil and type(gun.singleFire) ~= "boolean" then
+        return nil
+    end
+    if gun.singleFire and gun.interval < MIN_SINGLE_INTERVAL_MS then
         return nil
     end
     local prefix = { [0] = 0 }
@@ -232,10 +284,17 @@ local function Main()
         return
     end
 
+    local singleFire = gun ~= nil and gun.singleFire == true
+    local totalVirtualShots = singleFire and math.max(0, count - 1) or 0
+    local virtualShotsSent = 0
+    local buttonReadyAt = 0
+    local completedMag = false
+
     local startTime = GetRunningTime()
     local lastTime = startTime
+    local lastShotAt = startTime
     local sent = 0
-    while profileActive and IsMouseButtonPressed(1) and IsMouseButtonPressed(3) do
+    while CanKeepFiring(GetRunningTime(), singleFire, buttonReadyAt) do
         -- 连发中途直接改锁定状态时停止；松开左键后以新倍率重新开始。
         if UserConfig.scopeFeedback and IsKeyLockOn("scrolllock") ~= scope4xEnabled then break end
         local now = GetRunningTime()
@@ -244,11 +303,52 @@ local function Main()
             break
         end
         lastTime = now
+
+        -- 单发连点以前一发实际按下时刻锚定下一发间隔，避免休眠漂移后追赶导致间隔低于 75ms 射速上限而吞弹卡壳。
+        if singleFire and virtualShotsSent < totalVirtualShots then
+            local targetPressAt = lastShotAt + gun.interval
+            if now >= targetPressAt - CLICK_RELEASE_MS then
+                if not IsMouseButtonPressed(1) then break end
+                if not primaryEventsMuted then
+                    primaryEventsMuted = true
+                    EnablePrimaryMouseButtonEvents(false)
+                end
+                ReleaseMouseButton(1)
+                virtualLeftDown = false
+                local releaseWait = math.max(CLICK_RELEASE_MS, math.ceil(targetPressAt - GetRunningTime()))
+                Sleep(releaseWait)
+                if not profileActive or not IsMouseButtonPressed(3) then break end
+                local pressTime = GetRunningTime()
+                if pressTime < lastTime or pressTime - lastTime > MAX_STALL_MS then
+                    OutputLogMessage("计时异常或长暂停，本轮停止；松开左键后重新开始\n")
+                    break
+                end
+                PressMouseButton(1)
+                virtualLeftDown = true
+                lastVirtualPressAt = pressTime
+                lastShotAt = pressTime
+                lastTime = pressTime
+                virtualShotsSent = virtualShotsSent + 1
+                buttonReadyAt = pressTime + CLICK_SETTLE_MS
+                now = pressTime
+            end
+        end
+
         local elapsed = math.min(now - startTime, duration)
         local target
-        if prefix then
+        local shotProgress = 0
+        local complete = 0
+        if singleFire then
+            complete = math.min(origin + virtualShotsSent, count)
+            target = prefix[complete]
+            if complete < count then
+                shotProgress = math.min(math.max(0, now - lastShotAt) / gun.interval, 1)
+                target = target + (prefix[complete + 1] - prefix[complete]) * shotProgress
+            end
+            target = target * scale
+        elseif prefix then
             local curveTime = elapsed + origin * gun.interval
-            local complete = math.min(math.floor(curveTime / gun.interval), count)
+            complete = math.min(math.floor(curveTime / gun.interval), count)
             target = prefix[complete]
             if complete < count then
                 local fraction = (curveTime - complete * gun.interval) / gun.interval
@@ -266,23 +366,49 @@ local function Main()
             OutputLogMessage("单次待输出位移过大，请检查力度配置\n")
             break
         end
+        local aborted = false
         while pending > 0 do
-            if not IsMouseButtonPressed(1) or not IsMouseButtonPressed(3) then return end
+            if not CanKeepFiring(GetRunningTime(), singleFire, buttonReadyAt) then
+                aborted = true
+                break
+            end
             local step = math.min(pending, MAX_STEP)
             MoveMouseRelative(0, step)
             sent = sent + step
             pending = pending - step
         end
+        if aborted then break end
         -- 弹道表用尽后停止，不再无限重复最后一发；松开后下一轮重新计时。
-        if elapsed >= duration then break end
-        Sleep(TICK_MS)
+        if singleFire then
+            if virtualShotsSent >= totalVirtualShots and (complete >= count or shotProgress >= 1) then
+                completedMag = true
+                break
+            end
+        elseif elapsed >= duration then
+            break
+        end
+
+        local sleepMs = TICK_MS
+        if singleFire then
+            sleepMs = SINGLE_POLL_MS
+            if virtualShotsSent < totalVirtualShots then
+                local nextReleaseAt = lastShotAt + gun.interval - CLICK_RELEASE_MS
+                local remainNext = nextReleaseAt - GetRunningTime()
+                if remainNext < sleepMs then sleepMs = remainNext end
+            end
+            sleepMs = math.max(1, math.ceil(sleepMs))
+        end
+        Sleep(sleepMs)
     end
+    FinishAutoClick(completedMag)
 end
 
 function OnEvent(event, arg, family)
     -- 配置生命周期先处理，不能被开火判断或按键映射跳过。
     if event == "PROFILE_ACTIVATED" or event == "PROFILE_DEACTIVATED" then
         profileActive = event == "PROFILE_ACTIVATED"
+        FinishAutoClick(false)
+        if profileActive then lastAutoClickEnd = nil end
         SetScopeMode(false)
         EnablePrimaryMouseButtonEvents(profileActive)
         if profileActive then LogCurrentGun() end
@@ -317,6 +443,11 @@ function OnEvent(event, arg, family)
         return
     end
     if event == "MOUSE_BUTTON_PRESSED" and arg == 1 then
+        local now = GetRunningTime()
+        if lastAutoClickEnd ~= nil and now >= lastAutoClickEnd
+            and now - lastAutoClickEnd < ECHO_GUARD_MS then
+            return
+        end
         Main()
     end
     -- 不自动按 Tab，不释放脚本未按下的 Ctrl/Shift/Alt。
