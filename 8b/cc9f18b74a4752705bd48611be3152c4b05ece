@@ -1,0 +1,14 @@
+PUBG.lua
+  h_ef02cef13765d3 14,16-17,91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8bcc9f18b74a4752705bd48611be3152c4b05ece",
+  "prompts": {},
+  "humans": {
+    "h_ef02cef13765d3": {
+      "author": "ruiwarn <ruiwarn@gmail.com>"
+    }
+  }
+}
